@@ -210,13 +210,13 @@ func TestBuildImageBuildxArgvMatchesAssembleBuildxArgs(t *testing.T) {
 	hashImageName := GenerateDockerImageName(params.Registry, params.ImageName, imageHash)
 	var wantArgs []string
 	runCapturingStreams(t, func() error {
-		wantArgs = assembleBuildxArgs(params, hashImageName, targetTags, expectedLog)
+		wantArgs = assembleBuildxArgs(params, params.DockerfilePath, hashImageName, targetTags, expectedLog)
 		return nil
 	})
 
 	actualLog := &BuildLog{}
 	_, _, err := runCapturingStreams(t, func() error {
-		return BuildImageBuildx(params, imageHash, targetTags, actualLog)
+		return BuildImageBuildx(params, imageHash, nil, targetTags, actualLog)
 	})
 	if err != nil {
 		t.Fatalf("BuildImageBuildx returned an unexpected error: %v", err)
@@ -247,7 +247,7 @@ func TestBuildImageBuildxSetsDockerConfigOnChildOnly(t *testing.T) {
 
 	buildLog := &BuildLog{}
 	_, _, err := runCapturingStreams(t, func() error {
-		return BuildImageBuildx(params, imageHash, targetTags, buildLog)
+		return BuildImageBuildx(params, imageHash, nil, targetTags, buildLog)
 	})
 	if err != nil {
 		t.Fatalf("BuildImageBuildx returned an unexpected error: %v", err)
@@ -283,7 +283,7 @@ func TestBuildImageBuildxPassesThroughArbitraryParentEnvVar(t *testing.T) {
 
 		buildLog := &BuildLog{}
 		_, _, err := runCapturingStreams(t, func() error {
-			return BuildImageBuildx(params, imageHash, targetTags, buildLog)
+			return BuildImageBuildx(params, imageHash, nil, targetTags, buildLog)
 		})
 		if err != nil {
 			t.Fatalf("BuildImageBuildx returned an unexpected error: %v", err)
@@ -302,7 +302,7 @@ func TestBuildImageBuildxPassesThroughArbitraryParentEnvVar(t *testing.T) {
 
 		buildLog := &BuildLog{}
 		_, _, err := runCapturingStreams(t, func() error {
-			return BuildImageBuildx(params, imageHash, targetTags, buildLog)
+			return BuildImageBuildx(params, imageHash, nil, targetTags, buildLog)
 		})
 		if err != nil {
 			t.Fatalf("BuildImageBuildx returned an unexpected error: %v", err)
@@ -334,7 +334,7 @@ func TestBuildImageBuildxChildCwdMatchesParent(t *testing.T) {
 
 	buildLog := &BuildLog{}
 	_, _, runErr := runCapturingStreams(t, func() error {
-		return BuildImageBuildx(params, imageHash, targetTags, buildLog)
+		return BuildImageBuildx(params, imageHash, nil, targetTags, buildLog)
 	})
 	if runErr != nil {
 		t.Fatalf("BuildImageBuildx returned an unexpected error: %v", runErr)
@@ -367,7 +367,7 @@ func TestBuildImageBuildxNoCredentialsLeavesEnvNil(t *testing.T) {
 
 	buildLog := &BuildLog{}
 	_, _, err := runCapturingStreams(t, func() error {
-		return BuildImageBuildx(params, imageHash, targetTags, buildLog)
+		return BuildImageBuildx(params, imageHash, nil, targetTags, buildLog)
 	})
 	if err != nil {
 		t.Fatalf("BuildImageBuildx returned an unexpected error: %v", err)
@@ -399,7 +399,7 @@ func TestBuildImageBuildxStripsPreexistingDockerConfig(t *testing.T) {
 
 	buildLog := &BuildLog{}
 	_, _, err := runCapturingStreams(t, func() error {
-		return BuildImageBuildx(params, imageHash, targetTags, buildLog)
+		return BuildImageBuildx(params, imageHash, nil, targetTags, buildLog)
 	})
 	if err != nil {
 		t.Fatalf("BuildImageBuildx returned an unexpected error: %v", err)
@@ -442,7 +442,7 @@ func TestBuildImageBuildxRemovesTempConfigDirAfterReturn(t *testing.T) {
 
 			buildLog := &BuildLog{}
 			_, _, err := runCapturingStreams(t, func() error {
-				return BuildImageBuildx(params, imageHash, targetTags, buildLog)
+				return BuildImageBuildx(params, imageHash, nil, targetTags, buildLog)
 			})
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected BuildImageBuildx to return an error for exit code %d", tc.exitCode)
@@ -474,7 +474,7 @@ func TestBuildImageBuildxNonZeroExitIsError(t *testing.T) {
 
 	buildLog := &BuildLog{}
 	_, _, err := runCapturingStreams(t, func() error {
-		return BuildImageBuildx(params, imageHash, targetTags, buildLog)
+		return BuildImageBuildx(params, imageHash, nil, targetTags, buildLog)
 	})
 	if err == nil {
 		t.Fatalf("expected BuildImageBuildx to return an error for a non-zero subprocess exit")
@@ -493,7 +493,7 @@ func TestBuildImageBuildxStreamsSubprocessOutputToStderr(t *testing.T) {
 
 	buildLog := &BuildLog{}
 	stdout, stderr, err := runCapturingStreams(t, func() error {
-		return BuildImageBuildx(params, imageHash, targetTags, buildLog)
+		return BuildImageBuildx(params, imageHash, nil, targetTags, buildLog)
 	})
 	if err != nil {
 		t.Fatalf("BuildImageBuildx returned an unexpected error: %v", err)
@@ -528,7 +528,7 @@ func TestBuildImageBuildxPasswordNeverLeaks(t *testing.T) {
 
 	buildLog := &BuildLog{}
 	_, _, err := runCapturingStreams(t, func() error {
-		return BuildImageBuildx(params, imageHash, targetTags, buildLog)
+		return BuildImageBuildx(params, imageHash, nil, targetTags, buildLog)
 	})
 	if err != nil {
 		t.Fatalf("BuildImageBuildx returned an unexpected error: %v", err)

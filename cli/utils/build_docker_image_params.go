@@ -11,6 +11,7 @@ type BuildDockerImageParams struct {
 	Exclude              []string
 	IgnoreBuildDirectory bool
 	IgnoreFile           string
+	IgnoreVersion        bool
 	ImageName            string
 	Latest               bool
 	MainVersion          bool
@@ -23,6 +24,7 @@ type BuildDockerImageParams struct {
 	StrictRegistry       bool
 	Tag                  []string
 	VersionFile          string
+	WatchBaseImages      bool
 	WatchDirectory       []string
 	WatchFile            []string
 }

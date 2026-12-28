@@ -38,7 +38,7 @@ func TestAssembleBuildxArgsCacheFlagsPassedVerbatim(t *testing.T) {
 	}
 	buildLog := &BuildLog{}
 
-	got := assembleBuildxArgs(params, "example.com/repo:hash123", nil, buildLog)
+	got := assembleBuildxArgs(params, params.DockerfilePath, "example.com/repo:hash123", nil, buildLog)
 
 	want := []string{
 		"buildx", "build",
@@ -72,7 +72,7 @@ func TestAssembleBuildxArgsMultipleCacheValuesEachGetOwnFlag(t *testing.T) {
 	}
 	buildLog := &BuildLog{}
 
-	got := assembleBuildxArgs(params, "example.com/repo:hash123", nil, buildLog)
+	got := assembleBuildxArgs(params, params.DockerfilePath, "example.com/repo:hash123", nil, buildLog)
 
 	wantPairs := [][2]string{
 		{"--cache-from", "type=gha"},
@@ -124,7 +124,7 @@ func TestAssembleBuildxArgsOmitsCacheFlagsWhenUnset(t *testing.T) {
 	}
 	buildLog := &BuildLog{}
 
-	got := assembleBuildxArgs(params, "example.com/repo:hash123", nil, buildLog)
+	got := assembleBuildxArgs(params, params.DockerfilePath, "example.com/repo:hash123", nil, buildLog)
 
 	for _, a := range got {
 		if a == "--cache-from" || a == "--cache-to" {
@@ -156,7 +156,7 @@ func TestAssembleBuildxArgsSecretFlagsPassedVerbatim(t *testing.T) {
 	}
 	buildLog := &BuildLog{}
 
-	got := assembleBuildxArgs(params, "example.com/repo:hash123", nil, buildLog)
+	got := assembleBuildxArgs(params, params.DockerfilePath, "example.com/repo:hash123", nil, buildLog)
 
 	want := []string{
 		"buildx", "build",
@@ -196,7 +196,7 @@ func TestAssembleBuildxArgsMultipleSecretValuesEachGetOwnFlag(t *testing.T) {
 	}
 	buildLog := &BuildLog{}
 
-	got := assembleBuildxArgs(params, "example.com/repo:hash123", nil, buildLog)
+	got := assembleBuildxArgs(params, params.DockerfilePath, "example.com/repo:hash123", nil, buildLog)
 
 	wantPairs := [][2]string{
 		{"--secret", "id=npmrc,src=./.npmrc"},
@@ -239,7 +239,7 @@ func TestAssembleBuildxArgsOmitsSecretFlagWhenUnset(t *testing.T) {
 	}
 	buildLog := &BuildLog{}
 
-	got := assembleBuildxArgs(params, "example.com/repo:hash123", nil, buildLog)
+	got := assembleBuildxArgs(params, params.DockerfilePath, "example.com/repo:hash123", nil, buildLog)
 
 	for _, a := range got {
 		if a == "--secret" {
@@ -315,7 +315,7 @@ func TestAssembleBuildxArgsRecordsCustomDockerfile(t *testing.T) {
 	}
 
 	buildLog := &BuildLog{}
-	assembleBuildxArgs(params, "example:hash", []ResolvedTag{}, buildLog)
+	assembleBuildxArgs(params, params.DockerfilePath, "example:hash", []ResolvedTag{}, buildLog)
 
 	if !buildLog.customDockerfile {
 		t.Error("The custom Dockerfile flag should be set for a Dockerfile outside the build context")
@@ -330,7 +330,7 @@ func TestAssembleBuildxArgsDoesNotRecordCustomDockerfileInsideContext(t *testing
 	}
 
 	buildLog := &BuildLog{}
-	assembleBuildxArgs(params, "example:hash", []ResolvedTag{}, buildLog)
+	assembleBuildxArgs(params, params.DockerfilePath, "example:hash", []ResolvedTag{}, buildLog)
 
 	if buildLog.customDockerfile {
 		t.Error("The custom Dockerfile flag should not be set for a Dockerfile inside the build context")

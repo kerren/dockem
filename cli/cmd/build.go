@@ -42,6 +42,7 @@ otherwise, build the new image and push it to the specified tag(s).`,
 		exclude, _ := cmd.Flags().GetStringArray("exclude")
 		ignoreBuildDirectory, _ := cmd.Flags().GetBool("ignore-build-directory")
 		ignoreFile, _ := cmd.Flags().GetString("ignore-file")
+		ignoreVersion, _ := cmd.Flags().GetBool("ignore-version")
 		latest, _ := cmd.Flags().GetBool("latest")
 		// --respect-dockerignore now defaults to true (v3) - every previously
 		// published hash tag is invalidated by this. --no-respect-dockerignore
@@ -59,6 +60,7 @@ otherwise, build the new image and push it to the specified tag(s).`,
 		secret, _ := cmd.Flags().GetStringArray("secret")
 		strictRegistry, _ := cmd.Flags().GetBool("strict-registry")
 		tag, _ := cmd.Flags().GetStringArray("tag")
+		watchBaseImages, _ := cmd.Flags().GetBool("watch-base-images")
 		watchDirectory, _ := cmd.Flags().GetStringArray("watch-directory")
 		watchFile, _ := cmd.Flags().GetStringArray("watch-file")
 		mainVersion, _ := cmd.Flags().GetBool("main-version")
@@ -91,6 +93,7 @@ otherwise, build the new image and push it to the specified tag(s).`,
 			Exclude:              exclude,
 			IgnoreBuildDirectory: ignoreBuildDirectory,
 			IgnoreFile:           ignoreFile,
+			IgnoreVersion:        ignoreVersion,
 			ImageName:            imageName,
 			Latest:               latest,
 			MainVersion:          mainVersion,
@@ -103,6 +106,7 @@ otherwise, build the new image and push it to the specified tag(s).`,
 			StrictRegistry:       strictRegistry,
 			Tag:                  tag,
 			VersionFile:          versionFile,
+			WatchBaseImages:      watchBaseImages,
 			WatchDirectory:       watchDirectory,
 			WatchFile:            watchFile,
 		}
@@ -157,8 +161,10 @@ func init() {
 	buildCmd.Flags().String("output-file", "", "The path of a file to write the --output-format=json build result to, instead of stdout. Ignored when --output-format is not 'json'.")
 	buildCmd.Flags().Bool("respect-dockerignore", true, "Respect the .dockerignore file in the build directory (and any --ignore-file) when hashing the inputs and building the context, excluding matching files from both. Defaults to true as of v3; this reset every published hash tag when it flipped from v2's default of false.")
 	buildCmd.Flags().Bool("no-respect-dockerignore", false, "Explicitly do NOT respect the .dockerignore file, opting back into the pre-v3 behaviour of hashing and sending everything in the build directory.")
-	buildCmd.Flags().String("ignore-file", "", "The path to an alternative ignore file to use instead of <directory>/.dockerignore. Only consulted when --respect-dockerignore is set.")
+	buildCmd.Flags().String("ignore-file", "", "The path to an alternative ignore file to use instead of the .dockerignore for the build directory. Only consulted when --respect-dockerignore is set.")
 	buildCmd.Flags().StringArray("exclude", []string{}, "Extra .dockerignore-style pattern(s) to exclude from both the input hash and the build context. Repeatable. Always applied, even without --respect-dockerignore.")
+	buildCmd.Flags().Bool("ignore-version", false, "Leave the version itself out of the hash, so that a version bump alone copies the existing image instead of rebuilding it. Applies to --version-file, and to a package-lock.json or npm-shrinkwrap.json beside it. Do not use this if your app reads its version from that file at runtime, since the copied image keeps the old one.")
+	buildCmd.Flags().Bool("watch-base-images", false, "Rebuild when an image the Dockerfile builds from has been republished, eg. a patched node:20. Looks up the current digest of every external image on its registry and adds it to the hash.")
 	buildCmd.Flags().StringArray("platform", []string{}, "Target platform(s) to build for, eg. linux/amd64. Repeatable and comma-splittable (--platform linux/amd64,linux/arm64). Building more than one platform requires buildx; it errors, rather than silently falling back, when buildx is unavailable or --builder=docker is set.")
 	buildCmd.Flags().String("builder", "auto", "Which build backend to use: 'auto' (use buildx when available, otherwise the classic daemon builder), 'buildx', or 'docker' (force the classic builder).")
 	buildCmd.Flags().StringArray("cache-from", []string{}, "Cache import source(s) to pass through to 'docker buildx build --cache-from', verbatim, one flag per value, eg. --cache-from=type=gha. Repeatable. Buildx-only: ignored (with a warning) when the classic --builder=docker path is selected, and deliberately excluded from the image hash since it only affects build speed.")

@@ -63,8 +63,9 @@ Flags:
       --exclude stringArray           Extra .dockerignore-style pattern(s) to exclude from both the input hash and the build context. Repeatable. Always applied, even without --respect-dockerignore.
   -h, --help                          help for build
   -I, --ignore-build-directory        Whether to ignore the build directory in the hashing process, this is useful when you are watching a specific file or directory.
-      --ignore-file string            The path to an alternative ignore file to use instead of <directory>/.dockerignore. Only consulted when --respect-dockerignore is set.
+      --ignore-file string            The path to an alternative ignore file to use instead of the .dockerignore for the build directory. Only consulted when --respect-dockerignore is set.
   -i, --image-name string             (required) The name of the image you are building
+      --ignore-version                Leave the version itself out of the hash, so that a version bump alone copies the existing image instead of rebuilding it. Applies to --version-file, and to a package-lock.json or npm-shrinkwrap.json beside it. Do not use this if your app reads its version from that file at runtime, since the copied image keeps the old one.
   -l, --latest                        Whether to push the latest tag with this image
   -m, --main-version                  Whether to push this as the main version of the repository. This is done automatically if you do not specify tags or the latest flag.
       --no-respect-dockerignore       Explicitly do NOT respect the .dockerignore file, opting back into the pre-v3 behaviour of hashing and sending everything in the build directory.
@@ -77,6 +78,7 @@ Flags:
   -s, --strict-registry               Whether to abort the build if the registry cannot be reliably checked for the image hash (eg. an authentication failure or a rate limit), instead of logging a warning and continuing with the build.
   -t, --tag stringArray               The tag or tags that should be attached to image
   -F, --version-file string           (required) The name of the JSON file that holds the version to be used in the build. This JSON file must have the 'version' key. (default "./package.json")
+      --watch-base-images             Rebuild when an image the Dockerfile builds from has been republished, eg. a patched node:20. Looks up the current digest of every external image on its registry and adds it to the hash.
   -W, --watch-directory stringArray   Watch for changes in a directory or directories
   -w, --watch-file stringArray        Watch for changes on a specific file or files
 
@@ -115,6 +117,12 @@ The version file is a `JSON` file that holds a `"version"` key. The version insi
 
 *NOTE*: The version should not start with a `v` as this is added automatically.
 
+By default, the version file is hashed like any other file. If it sits in your build directory, as `package.json` usually does, then every version bump changes the hash and rebuilds the image even when nothing else changed.
+
+Pass `--ignore-version` to hash it as if it had no version, so a version bump on its own is a tag copy. The version is also ignored in a `package-lock.json` or `npm-shrinkwrap.json` next to the version file, because `npm` updates it there too. Every other change to these files, including dependency versions, still triggers a build.
+
+**Don't use `--ignore-version` if your app reads its version from that file at runtime.** The copied image still contains the version it was built with. Also note that other files your release process touches inside the build directory, such as a `CHANGELOG.md`, still change the hash unless you add them to `.dockerignore`.
+
 An example of the version file is as follows,
 
 ```json
@@ -140,21 +148,33 @@ Before `v3`, every file under the build directory fed the hash and was streamed 
 - `--ignore-file` &mdash; use an alternative ignore file instead of `<directory>/.dockerignore`. Only consulted when `--respect-dockerignore` is set.
 - `--exclude` &mdash; add extra `.dockerignore`-style patterns on the command line, repeatable. These are always applied, even without `--respect-dockerignore`.
 
+All of these work the same with both builders. `buildx` only knows how to read ignore files, so when `--exclude`, `--ignore-file` or `--no-respect-dockerignore` make a difference, `dockem` hands it a temporary copy of your `Dockerfile` with the right ignore file next to it. Nothing is written to your build directory.
+
+If there is a `<Dockerfile name>.dockerignore` next to your `Dockerfile`, it is used instead of the general `.dockerignore`, exactly as `buildx` does.
+
+A `--watch-directory` is filtered by the `.dockerignore` in **that** directory, plus any `--exclude`. The build directory's `.dockerignore` and `--ignore-file` don't apply to it, because their patterns are relative to the build directory.
+
 See [Cache identity](#cache-identity) below for what flipping this default means for hash tags you published before `v3`.
 
 
 ### Cache identity
 The registry tag that decides whether a build is skipped or performed is a hash of everything that feeds it &mdash; the **image hash**. It is the concatenation of, in this fixed order:
 
-1. A hash-format prefix, `dockem-hash-v2` today, identifying the *shape* of everything below it (see below).
-2. Every `--watch-file`, in the order given.
-3. Every `--watch-directory`, sorted, each one minus anything matched by `.dockerignore` / `--ignore-file` / `--exclude` when `--respect-dockerignore` is set.
+1. A hash-format prefix, `dockem-hash-v3` today, identifying the *shape* of everything below it (see below).
+2. Every `--watch-file`, sorted.
+3. Every `--watch-directory`, sorted, each one minus anything matched by its own `.dockerignore` or by `--exclude`.
 4. The build directory (unless `--ignore-build-directory`), likewise minus any `.dockerignore` / `--exclude` matches.
 5. The `Dockerfile`.
+6. The `--platform` list, sorted. Without `--platform`, the platform the builder is expected to default to: `DOCKER_DEFAULT_PLATFORM` when building with `buildx`, otherwise the architecture `dockem` is running on. This stops an ARM runner and an x86 runner from copying each other's images. If your builder is remote and has a different architecture, set `--platform`.
+7. With `--watch-base-images`, the current digest of every image the `Dockerfile` builds from.
+
+For files, the hash covers the path, the contents, whether the file is executable, and where a symlink points. Paths are relative to the build directory, so it doesn't matter whether you pass `./Dockerfile` or an absolute path. Other permission bits are left out, because they depend on the `umask` of the machine that checked out the code. Windows has no executable bit, so a directory containing executables hashes differently there.
 
 That concatenation is then hashed once to produce the image hash used as the registry tag. Change any of the inputs above &mdash; edit a watched file, add a non-ignored file to the build directory, change the Dockerfile, or change what `.dockerignore` excludes &mdash; and the hash changes, so the next build is a real build-and-push rather than a server-side tag copy. Leave all of them the same and the hash repeats, so the build is skipped and the tag is just copied.
 
 The prefix in step 1 exists so a change to *how* the hash is put together (as opposed to what happens to go into it on a given run) can be signalled explicitly. Every release before `v3` used an implicit, unmarked hash format &mdash; `overallHash` simply started as `""`. `v3` is the first release to mark that format, as `dockem-hash-v2`, at the same time as flipping `--respect-dockerignore` to default `true`. Bumping this prefix in some future release resets the cache for every image on purpose, as a deliberate, visible line in that release's diff, rather than silently as a side effect of some unrelated change.
+
+The `dockem-hash-v3` prefix marks a set of fixes to what gets hashed. **The first build of every image after upgrading to it is a full build-and-push.**
 
 **Upgrading to `v3` invalidates every hash tag your pipelines have ever published**, because both of the changes above &mdash; respecting `.dockerignore` by default and introducing the `dockem-hash-v2` prefix &mdash; change what the hash is computed from. The first `v3` build of every image will be a full build-and-push, even if nothing about the image itself has changed since the last `v2` build. After that first build, caching behaves exactly as before: unchanged inputs mean a cache hit and a tag copy, changed inputs mean a rebuild.
 
@@ -191,6 +211,14 @@ The hash is generated from the files and/or directories you specify. You can spe
 When you use the `--watch-file` and/or the `--watch-directory` flags, the build will trigger whenever something in the specified files or directories change.
 
 An example of where this might be useful is if you have a base image that other `Dockerfiles` build from. You may only want to watch the `package-lock.json` file or some other lock file to trigger a build because you don't care about the source but you do care when the base dependencies change.
+
+
+### Watch Base Images
+The hash covers your `Dockerfile`, but not what `FROM node:20` points at today. When that image is republished, with a security patch for example, `dockem` still sees the same inputs and keeps copying the image you built on the old one.
+
+Pass `--watch-base-images` to look up the current digest of every image your `Dockerfile` uses (in `FROM`, `COPY --from` and `RUN --mount=from=`) and add it to the hash. A republished base image then triggers a rebuild.
+
+It's off by default because it makes extra registry requests and causes more rebuilds. If a digest can't be looked up, the run fails. This includes a `FROM` that uses an `ARG` with no default, because there is no way to know which image it means.
 
 
 ### Tag
@@ -247,8 +275,8 @@ hash tag and every one of your tags in a single `docker buildx build --push`. Th
 platform list is folded into the hash, so switching from `linux/amd64` to
 `linux/amd64,linux/arm64` produces a new hash and triggers a rebuild &mdash; you can't
 accidentally keep copying a single-arch image forward under a multi-arch request. A
-build with **no** `--platform` hashes exactly as it did before multi-platform support,
-so single-platform users are unaffected.
+build with **no** `--platform` hashes the platform the builder is expected to default to
+(see [Cache identity](#cache-identity)).
 
 If you pass `--docker-username`/`--docker-password`, `dockem` writes those credentials
 to a throwaway `config.json` and hands it to the `buildx` subprocess through

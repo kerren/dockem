@@ -3,6 +3,7 @@ package utils
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"golang.org/x/mod/sumdb/dirhash"
@@ -24,7 +25,7 @@ func writeFileForHashTest(t *testing.T, dir, rel, content string) {
 
 func hashOrFatal(t *testing.T, dir string, patterns []string) string {
 	t.Helper()
-	h, err := HashDirectory(dir, patterns)
+	h, err := HashDirectory(dir, patterns, osOpen)
 	if err != nil {
 		t.Fatalf("HashDirectory(%q, %v) returned an unexpected error: %v", dir, patterns, err)
 	}
@@ -32,9 +33,8 @@ func hashOrFatal(t *testing.T, dir string, patterns []string) string {
 }
 
 // TestHashDirectoryMatchesDirhashWhenNoPatterns is the load-bearing guarantee
-// for this rung: with no exclude patterns, HashDirectory must be byte-identical
-// to the dirhash.HashDir call it replaces, so that builds which have not opted
-// into .dockerignore handling see no change to their cache identity.
+// for this rung: with no exclude patterns, and no executables or symlinks,
+// HashDirectory must be byte-identical to the dirhash.HashDir call it replaces.
 func TestHashDirectoryMatchesDirhashWhenNoPatterns(t *testing.T) {
 	dir := t.TempDir()
 	writeFileForHashTest(t, dir, "README.md", "readme")
@@ -144,28 +144,87 @@ func TestHashDirectoryAlwaysKeepsDockerfileAndDockerignore(t *testing.T) {
 	}
 }
 
-// TestHashDirectorySkipsBrokenSymlink: a dangling symlink used to make os.Open
-// fail and abort the whole hash. It must now be skipped, contributing nothing.
-func TestHashDirectorySkipsBrokenSymlink(t *testing.T) {
-	dir := t.TempDir()
-	writeFileForHashTest(t, dir, "real.txt", "content")
-
-	if err := os.Symlink(filepath.Join(dir, "does-not-exist"), filepath.Join(dir, "dangling")); err != nil {
+// symlinkForHashTest creates a symlink, skipping the test where that needs
+// privileges.
+func symlinkForHashTest(t *testing.T, target, link string) {
+	t.Helper()
+	os.Remove(link)
+	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("symlinks are unsupported on this platform: %v", err)
 	}
+}
 
-	got, err := HashDirectory(dir, nil)
-	if err != nil {
-		t.Fatalf("HashDirectory failed on a directory containing a broken symlink: %v", err)
+// TestHashDirectorySymlinks: a broken link, or a link to a directory, must not
+// abort the hash. Where any link points must feed it, because Docker copies the
+// link itself into the image.
+func TestHashDirectorySymlinks(t *testing.T) {
+	for _, tc := range []struct{ name, first, second string }{
+		{"broken", "missing-one", "missing-two"},
+		{"directory", "dir-one", "dir-two"},
+		{"file with identical content", "same-one.txt", "same-two.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFileForHashTest(t, dir, "dir-one/a.txt", "a")
+			writeFileForHashTest(t, dir, "dir-two/a.txt", "a")
+			writeFileForHashTest(t, dir, "same-one.txt", "same")
+			writeFileForHashTest(t, dir, "same-two.txt", "same")
+			link := filepath.Join(dir, "link")
+
+			without := hashOrFatal(t, dir, nil)
+			symlinkForHashTest(t, tc.first, link)
+			first := hashOrFatal(t, dir, nil)
+			symlinkForHashTest(t, tc.second, link)
+			second := hashOrFatal(t, dir, nil)
+
+			if first == without {
+				t.Errorf("adding the link did not change the hash")
+			}
+			if first == second {
+				t.Errorf("re-pointing the link did not change the hash")
+			}
+			if excluded := hashOrFatal(t, dir, []string{"link"}); excluded != without {
+				t.Errorf("an excluded link still feeds the hash")
+			}
+		})
+	}
+}
+
+// TestHashDirectoryThroughSymlinkedRoot: a build directory that is itself a
+// symlink must hash its files, not just the link.
+func TestHashDirectoryThroughSymlinkedRoot(t *testing.T) {
+	dir := t.TempDir()
+	writeFileForHashTest(t, dir, "a.txt", "a")
+	link := filepath.Join(t.TempDir(), "root")
+	symlinkForHashTest(t, dir, link)
+
+	if got, want := hashOrFatal(t, link, nil), hashOrFatal(t, dir, nil); got != want {
+		t.Fatalf("hash through a symlinked root = %q, want %q", got, want)
+	}
+}
+
+// TestHashDirectoryExecutableBit: chmod +x changes the image, so it must change
+// the hash. Bits that only reflect the umask of the checkout must not.
+func TestHashDirectoryExecutableBit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no execute bit")
+	}
+	dir := t.TempDir()
+	writeFileForHashTest(t, dir, "entrypoint.sh", "#!/bin/sh")
+	script := filepath.Join(dir, "entrypoint.sh")
+	hashWithMode := func(mode os.FileMode) string {
+		if err := os.Chmod(script, mode); err != nil {
+			t.Fatal(err)
+		}
+		return hashOrFatal(t, dir, nil)
 	}
 
-	// The broken link must contribute nothing, so a directory holding only the
-	// real file hashes identically.
-	clean := t.TempDir()
-	writeFileForHashTest(t, clean, "real.txt", "content")
-	want := hashOrFatal(t, clean, nil)
-
-	if got != want {
-		t.Fatalf("broken symlink altered the hash: got=%q want=%q", got, want)
+	plain := hashWithMode(0o644)
+	executable := hashWithMode(0o755)
+	if plain == executable {
+		t.Errorf("chmod +x did not change the hash")
+	}
+	if hashWithMode(0o664) != plain || hashWithMode(0o775) != executable {
+		t.Errorf("a umask difference changed the hash")
 	}
 }

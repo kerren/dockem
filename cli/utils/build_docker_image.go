@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -15,13 +17,13 @@ import (
 // rather than as an accidental side effect of some unrelated change landing
 // in the same release.
 //
-// Bump this constant (eg. "dockem-hash-v2" -> "dockem-hash-v3") whenever you
+// Bump this constant (eg. "dockem-hash-v3" -> "dockem-hash-v4") whenever you
 // change what HashWatchFiles, HashWatchDirectories, HashDirectory or the
 // Dockerfile hashing below feed into overallHash, or the order they're
 // concatenated in. Doing so invalidates every hash tag ever published under
 // the old prefix - see CLAUDE.md's Architecture section and the README's
 // "Cache identity" section for the consequences.
-const hashVersion = "dockem-hash-v2"
+const hashVersion = "dockem-hash-v3"
 
 // BuildDockerImage builds a Docker image or reuses an existing one based on
 // content hashing.
@@ -67,6 +69,10 @@ func BuildDockerImage(params BuildDockerImageParams) (buildLog BuildLog, err err
 	buildLog.builder = resolvedBuilder
 	buildLog.platforms = params.Platform
 
+	// We need regclient because it allows us to interact with the registry instead
+	// of just the docker daemon. https://github.com/regclient/regclient
+	client := CreateRegclientClient(params.Registry, params.DockerUsername, params.DockerPassword, &buildLog)
+
 	// I create a string that I append all of the hashes to. Seeding it with
 	// hashVersion namespaces every hash this build of dockem produces to that
 	// hash format - see the comment on hashVersion above.
@@ -82,33 +88,43 @@ func BuildDockerImage(params BuildDockerImageParams) (buildLog BuildLog, err err
 	overallHash := hashVersion
 
 	// Resolve the ignore/exclude patterns ONCE. The exact same slice feeds the
-	// input hash (HashDirectory / HashWatchDirectories) and the build-context
-	// tar (TarBuildContext). If those two ever derived from different lists,
+	// build directory hash (HashDirectory) and the build itself, through
+	// TarBuildContext or TempBuildxDockerfile. If they derived from different lists,
 	// dockem would build something other than what it hashed - the worst
 	// failure this tool can have.
 	var excludePatterns []string
 	if params.RespectDockerignore {
-		resolvedPatterns, ignoreError := ReadDockerignore(params.Directory, params.IgnoreFile, params.Exclude)
+		resolvedPatterns, ignoreError := ReadDockerignore(params.Directory, params.DockerfilePath, params.IgnoreFile, params.Exclude)
 		if ignoreError != nil {
 			return buildLog, ignoreError
 		}
 		excludePatterns = resolvedPatterns
 	} else {
-		// Respecting .dockerignore is opt-in for now (this release defaults it
-		// off), but an explicit --exclude is always honoured.
-		excludePatterns = append(excludePatterns, params.Exclude...)
+		// An explicit --exclude is honoured even with --no-respect-dockerignore.
+		resolvedPatterns, ignoreError := ReadIgnorePatterns("", params.Exclude)
+		if ignoreError != nil {
+			return buildLog, ignoreError
+		}
+		excludePatterns = resolvedPatterns
 	}
 	buildLog.excludePatterns = excludePatterns
 
+	// With --ignore-version the version file is hashed as if it had no version,
+	// wherever it turns up below.
+	open := osOpen
+	if params.IgnoreVersion {
+		open = openWithoutVersion(params.VersionFile)
+	}
+
 	// Hash the watch files if they exist
-	hashWatchFileResult, hashWatchFileError := HashWatchFiles(params.WatchFile)
+	hashWatchFileResult, hashWatchFileError := HashWatchFiles(params.WatchFile, params.Directory, open)
 	if hashWatchFileError != nil {
 		return buildLog, hashWatchFileError
 	}
 	overallHash += hashWatchFileResult
 
 	// Hash the watch directories if they exist
-	watchDirectoriesHash, watchDirectoriesHashError := HashWatchDirectories(params.WatchDirectory, excludePatterns)
+	watchDirectoriesHash, watchDirectoriesHashError := HashWatchDirectories(params.WatchDirectory, params.RespectDockerignore, params.Exclude, open)
 	if watchDirectoriesHashError != nil {
 		return buildLog, watchDirectoriesHashError
 	}
@@ -116,7 +132,7 @@ func BuildDockerImage(params BuildDockerImageParams) (buildLog BuildLog, err err
 
 	// Hash the build directory if the ignore flag has not been specified
 	if !params.IgnoreBuildDirectory {
-		directoryHash, err := HashDirectory(params.Directory, excludePatterns)
+		directoryHash, err := HashDirectory(params.Directory, excludePatterns, open)
 		if err != nil {
 			LogError("An error ocurred when hashing the build directory, please ensure it exists and is not empty. You specified %s as the directory\n", params.Directory)
 			return buildLog, err
@@ -124,8 +140,11 @@ func BuildDockerImage(params BuildDockerImageParams) (buildLog BuildLog, err err
 		overallHash += directoryHash
 	}
 
-	// Hash the Dockerfile
-	dockerfileHash, err := dirhash.Hash1([]string{params.DockerfilePath}, osOpen)
+	// Hash the Dockerfile. dirhash includes the file name, so it gets a fixed one:
+	// "./Dockerfile" and an absolute path to the same file are the same build.
+	dockerfileHash, err := dirhash.Hash1([]string{"Dockerfile"}, func(string) (io.ReadCloser, error) {
+		return os.Open(params.DockerfilePath)
+	})
 	if err != nil {
 		LogError("An error ocurred when hashing the Dockerfile, please ensure it exists. You specified %s as the Dockerfile\n", params.DockerfilePath)
 		return buildLog, err
@@ -137,10 +156,35 @@ func BuildDockerImage(params BuildDockerImageParams) (buildLog BuildLog, err err
 	// architectures are a *different required output*, so the platform list is
 	// part of the cache identity: without this, dockem would keep copying, say,
 	// a linux/amd64 image forward even after the caller started asking for
-	// linux/amd64,linux/arm64. hashPlatforms appends nothing when --platform is
-	// unset, so single-platform users who never adopt the flag see no extra
-	// invalidation beyond the .dockerignore reset - see its comment below.
-	overallHash += hashPlatforms(params.Platform)
+	// linux/amd64,linux/arm64.
+	//
+	// Without --platform the image is whatever the builder defaults to, so that
+	// default is hashed instead. The "default:" prefix keeps it apart from an
+	// explicit --platform: DefaultPlatform is an assumption about the builder, and
+	// an image published on an assumption must not satisfy an explicit request.
+	platforms := params.Platform
+	if len(platforms) == 0 {
+		platforms = []string{DefaultPlatform(resolvedBuilder)}
+		overallHash += "default:"
+	}
+	overallHash += hashPlatforms(platforms)
+
+	// Fold in what the base images currently point at, when asked to. This is
+	// opt-in because it adds registry requests and rebuilds whenever a base image
+	// is republished.
+	if params.WatchBaseImages {
+		baseImages, baseImagesError := FindBaseImages(params.DockerfilePath, platforms)
+		if baseImagesError != nil {
+			LogError("Unable to work out the base images for --watch-base-images, please check the Dockerfile %s\n", params.DockerfilePath)
+			return buildLog, baseImagesError
+		}
+		buildLog.baseImages = baseImages
+		baseImagesHash, baseImagesError := HashBaseImages(baseImages, client)
+		if baseImagesError != nil {
+			return buildLog, baseImagesError
+		}
+		overallHash += baseImagesHash
+	}
 
 	// We now have the hash of all of the different files combined into one (unique) string. We
 	// can now hash this string to create a unique hash for the image.
@@ -177,10 +221,7 @@ func BuildDockerImage(params BuildDockerImageParams) (buildLog BuildLog, err err
 	buildLog.version = version
 
 	// Now that we have the hash, we can check if this hash exists on the docker registry already.
-	// For this, we'll need regclient because it allows us to interact with the registry instead
-	// of just the docker daemon. https://github.com/regclient/regclient
-	client := CreateRegclientClient(params.Registry, params.DockerUsername, params.DockerPassword, &buildLog)
-
+	//
 	// Now we create the image name of the image that should exist on the registry if it has
 	// been built before. This would look like this:
 	//
@@ -239,7 +280,7 @@ func BuildDockerImage(params BuildDockerImageParams) (buildLog BuildLog, err err
 		// platform), so it builds to a local:<hash> tag, pushes the hash tag,
 		// then pushes each target tag one at a time - exactly as before.
 		if buildLog.builder == "buildx" {
-			buildxError := BuildImageBuildx(params, imageHash, ResolveTargetTags(params, version), &buildLog)
+			buildxError := BuildImageBuildx(params, imageHash, excludePatterns, ResolveTargetTags(params, version), &buildLog)
 			if buildxError != nil {
 				return buildLog, buildxError
 			}
@@ -281,10 +322,8 @@ func BuildDockerImage(params BuildDockerImageParams) (buildLog BuildLog, err err
 }
 
 // hashPlatforms turns the requested --platform list into the string that feeds
-// overallHash (see the call site above). It returns the empty string for an
-// unset list so that, byte for byte, a build with no --platform hashes exactly
-// as a pre-platform-support dockem did - existing single-platform users get no
-// surprise cache invalidation. For a non-empty list it sorts the platforms
+// overallHash (see the call site above, which substitutes the default platform
+// when none was requested). It sorts the platforms
 // before joining them, so the cache identity depends on the *set* of target
 // platforms, not the order they happened to be passed on the command line
 // (`--platform linux/amd64,linux/arm64` and `--platform linux/arm64,linux/amd64`
