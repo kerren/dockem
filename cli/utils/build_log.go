@@ -5,6 +5,7 @@ package utils
  * I use this in testing to ensure that the expected outcomes are met.
  */
 type BuildLog struct {
+	baseImages          []string
 	builder             string
 	customDockerfile    bool
 	customHost          bool
@@ -17,6 +18,7 @@ type BuildLog struct {
 	headCheckSkipped    bool
 	hashExists          bool
 	hashedImageName     string
+	ignoreFileOverride  bool
 	imageHash           string
 	localTag            string
 	outputTags          []string

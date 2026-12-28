@@ -24,9 +24,18 @@ func BuildImage(params BuildDockerImageParams, imageHash string, excludePatterns
 
 	localTag := fmt.Sprintf("local:%s", imageHash)
 
+	// ResolveBuilder guarantees at most one platform on this path. It has to be
+	// passed on: the platform is part of the image hash, so building for the
+	// daemon's own architecture instead would publish the wrong image under it.
+	platform := ""
+	if len(params.Platform) > 0 {
+		platform = params.Platform[0]
+	}
+
 	imageBuildResult, imageBuildError := dockerClient.ImageBuild(context.Background(), reader, types.ImageBuildOptions{
 		Dockerfile: relativeDockerfilePath,
 		Tags:       []string{localTag},
+		Platform:   platform,
 	})
 
 	if imageBuildError != nil {

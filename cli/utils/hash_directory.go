@@ -25,10 +25,23 @@ import (
 //   - .dockerignore  - it defines what is included, so a change to it must
 //     change the hash and invalidate the cache.
 //
-// Broken (dangling) symlinks are skipped rather than aborting the whole hash:
-// today a single dead link anywhere under the build directory makes os.Open
-// fail and kills the build.
-func HashDirectory(dir string, excludePatterns []string) (string, error) {
+// Executable bits and symlink targets are folded in through hashFileMetadata,
+// which adds nothing for a tree that has neither. A symlink whose target cannot
+// be read as a file - it is broken, or it points at a directory - contributes
+// only its target path, never contents. Docker likewise ships just the link, and
+// a linked directory inside dir is hashed where it really lives.
+//
+// Files are read through open, which is osOpen unless --ignore-version is set
+// (see openWithoutVersion).
+func HashDirectory(dir string, excludePatterns []string, open openFunc) (string, error) {
+	// Resolve dir itself first. The walk below does not follow symlinks, so a
+	// build directory that IS a symlink would otherwise be treated as one link
+	// with no files in it.
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+
 	files, err := dirhash.DirFiles(dir, "")
 	if err != nil {
 		return "", err
@@ -40,6 +53,7 @@ func HashDirectory(dir string, excludePatterns []string) (string, error) {
 	}
 
 	kept := make([]string, 0, len(files))
+	metadata := make(map[string]string, len(files))
 	for _, file := range files {
 		if !isAlwaysHashed(file) {
 			excluded, matchErr := matcher.MatchesOrParentMatches(file)
@@ -51,29 +65,42 @@ func HashDirectory(dir string, excludePatterns []string) (string, error) {
 			}
 		}
 
-		// Skip broken symlinks (and files that vanished mid-walk): os.Stat
-		// follows the link and reports "not exist" when the target is missing,
-		// whereas a real file always stats cleanly. Anything else is a genuine
-		// error worth surfacing.
 		fullPath := filepath.Join(dir, file)
-		if _, statErr := os.Stat(fullPath); statErr != nil {
-			if os.IsNotExist(statErr) {
-				continue
+		metadata[file] = fullPath
+
+		// os.Stat follows links, so this is what the link resolves to.
+		info, statErr := os.Stat(fullPath)
+		if os.IsNotExist(statErr) {
+			if _, lstatErr := os.Lstat(fullPath); os.IsNotExist(lstatErr) {
+				// Not a broken link: the file vanished mid-walk.
+				delete(metadata, file)
 			}
+			continue
+		}
+		if statErr != nil {
 			return "", statErr
+		}
+		if info.IsDir() {
+			continue
 		}
 
 		kept = append(kept, file)
 	}
 
-	// This open closure joins dir exactly the way dirhash.HashDir does
-	// internally (with an empty prefix), which is what keeps the empty-pattern
-	// hash byte-identical to dirhash.HashDir.
-	open := func(name string) (io.ReadCloser, error) {
-		return os.Open(filepath.Join(dir, name))
+	// Joining dir here is exactly what dirhash.HashDir does internally (with an
+	// empty prefix), which is what keeps the result byte-identical to it.
+	contentHash, err := dirhash.Hash1(kept, func(name string) (io.ReadCloser, error) {
+		return open(filepath.Join(dir, name))
+	})
+	if err != nil {
+		return "", err
 	}
 
-	return dirhash.Hash1(kept, open)
+	metadataHash, err := hashFileMetadata(metadata)
+	if err != nil {
+		return "", err
+	}
+	return contentHash + metadataHash, nil
 }
 
 // isAlwaysHashed reports whether a context-relative path is one of the two

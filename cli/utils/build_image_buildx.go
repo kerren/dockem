@@ -56,9 +56,11 @@ import (
 // --secret syntax carries only an id and a reference to the value (env=NAME or
 // src=PATH), so nothing sensitive lands in the subprocess argv.
 //
-// The Dockerfile is passed by its real path: buildx accepts a --file outside
-// the context directory natively, so the out-of-context temp-file dance that
-// TarBuildContext performs for the classic builder is not needed here.
+// buildx accepts a --file outside the context directory natively, so the
+// out-of-context temp-file dance that TarBuildContext performs for the classic
+// builder is not needed here. The Dockerfile is passed by its real path unless
+// excludePatterns differ from what buildx would read by itself, in which case
+// TempBuildxDockerfile supplies a copy with the right ignore file beside it.
 //
 // The subprocess stdout and stderr are both streamed straight to os.Stderr so
 // build progress keeps flowing while dockem's own stdout stays clean for the
@@ -71,10 +73,17 @@ import (
 // With no explicit credentials the subprocess inherits dockem's environment
 // unchanged, so an existing `docker login` keeps working. The password is never
 // placed on the command line, never logged, and never recorded on BuildLog.
-func BuildImageBuildx(params BuildDockerImageParams, imageHash string, targetTags []ResolvedTag, buildLog *BuildLog) error {
+func BuildImageBuildx(params BuildDockerImageParams, imageHash string, excludePatterns []string, targetTags []ResolvedTag, buildLog *BuildLog) error {
 	hashImageName := GenerateDockerImageName(params.Registry, params.ImageName, imageHash)
 
-	args := assembleBuildxArgs(params, hashImageName, targetTags, buildLog)
+	dockerfilePath, removeDockerfile, dockerfileErr := TempBuildxDockerfile(params, excludePatterns)
+	if dockerfileErr != nil {
+		return dockerfileErr
+	}
+	defer removeDockerfile()
+	buildLog.ignoreFileOverride = dockerfilePath != params.DockerfilePath
+
+	args := assembleBuildxArgs(params, dockerfilePath, hashImageName, targetTags, buildLog)
 
 	// Write the throwaway credentials (if any) and make sure they are removed
 	// however this function returns.
@@ -128,6 +137,9 @@ func BuildImageBuildx(params BuildDockerImageParams, imageHash string, targetTag
 // build_image_buildx_test.go)
 // without needing docker or a registry.
 //
+// dockerfilePath is the --file value, which may be a temporary copy (see
+// TempBuildxDockerfile); params.DockerfilePath is always the user's own path.
+//
 // It is not otherwise side-effect-free: exactly as before this was split out,
 // it emits the same per-branch log line TagAndPushNewImages emits for each
 // target tag (via LogInfo/LogWarn) and appends every target tag's fully
@@ -137,12 +149,12 @@ func BuildImageBuildx(params BuildDockerImageParams, imageHash string, targetTag
 // inside TarBuildContext - a function this path deliberately never calls.
 // All three are depended on elsewhere (see BuildImageBuildx's doc comment),
 // so preserve them if you touch this function.
-func assembleBuildxArgs(params BuildDockerImageParams, hashImageName string, targetTags []ResolvedTag, buildLog *BuildLog) []string {
-	args := []string{"buildx", "build", "--file", params.DockerfilePath}
+func assembleBuildxArgs(params BuildDockerImageParams, dockerfilePath string, hashImageName string, targetTags []ResolvedTag, buildLog *BuildLog) []string {
+	args := []string{"buildx", "build", "--file", dockerfilePath}
 
 	// Record the out-of-context Dockerfile on BuildLog. buildx needs no
-	// workaround for one - the real path goes straight to --file above, which
-	// is why TarBuildContext, where the classic path sets this flag, is never
+	// workaround for one - it accepts any path for --file above, which is why
+	// TarBuildContext, where the classic path sets this flag, is never
 	// reached here. The flag still has to be set: BuildLog is how the e2e tests
 	// observe which branch ran, so leaving it unset on this path makes the two
 	// builders report differently about an identical build.

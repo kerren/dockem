@@ -24,7 +24,7 @@ func writeWatchDirFile(t *testing.T, dir, rel, content string) {
 // "contributes nothing" contract: users who never adopt --watch-directory must
 // see no effect on overallHash.
 func TestHashWatchDirectoriesEmptyListReturnsEmptyString(t *testing.T) {
-	got, err := HashWatchDirectories(nil, nil)
+	got, err := HashWatchDirectories(nil, true, nil, osOpen)
 	if err != nil {
 		t.Fatalf("HashWatchDirectories(nil, nil) returned an unexpected error: %v", err)
 	}
@@ -32,7 +32,7 @@ func TestHashWatchDirectoriesEmptyListReturnsEmptyString(t *testing.T) {
 		t.Fatalf("HashWatchDirectories(nil, nil) = %q, want exactly \"\"", got)
 	}
 
-	got, err = HashWatchDirectories([]string{}, nil)
+	got, err = HashWatchDirectories([]string{}, true, nil, osOpen)
 	if err != nil {
 		t.Fatalf("HashWatchDirectories([]string{}, nil) returned an unexpected error: %v", err)
 	}
@@ -49,11 +49,11 @@ func TestHashWatchDirectoriesSortInvariance(t *testing.T) {
 	writeWatchDirFile(t, dirA, "a.txt", "alpha")
 	writeWatchDirFile(t, dirB, "b.txt", "beta")
 
-	forward, err := HashWatchDirectories([]string{dirA, dirB}, nil)
+	forward, err := HashWatchDirectories([]string{dirA, dirB}, true, nil, osOpen)
 	if err != nil {
 		t.Fatalf("HashWatchDirectories(forward order) returned an unexpected error: %v", err)
 	}
-	reverse, err := HashWatchDirectories([]string{dirB, dirA}, nil)
+	reverse, err := HashWatchDirectories([]string{dirB, dirA}, true, nil, osOpen)
 	if err != nil {
 		t.Fatalf("HashWatchDirectories(reverse order) returned an unexpected error: %v", err)
 	}
@@ -73,15 +73,15 @@ func TestHashWatchDirectoriesMultipleDirsConcatenate(t *testing.T) {
 	writeWatchDirFile(t, dirA, "a.txt", "alpha")
 	writeWatchDirFile(t, dirB, "b.txt", "beta")
 
-	both, err := HashWatchDirectories([]string{dirA, dirB}, nil)
+	both, err := HashWatchDirectories([]string{dirA, dirB}, true, nil, osOpen)
 	if err != nil {
 		t.Fatalf("HashWatchDirectories(both) returned an unexpected error: %v", err)
 	}
-	onlyA, err := HashWatchDirectories([]string{dirA}, nil)
+	onlyA, err := HashWatchDirectories([]string{dirA}, true, nil, osOpen)
 	if err != nil {
 		t.Fatalf("HashWatchDirectories(onlyA) returned an unexpected error: %v", err)
 	}
-	onlyB, err := HashWatchDirectories([]string{dirB}, nil)
+	onlyB, err := HashWatchDirectories([]string{dirB}, true, nil, osOpen)
 	if err != nil {
 		t.Fatalf("HashWatchDirectories(onlyB) returned an unexpected error: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestHashWatchDirectoriesMultipleDirsConcatenate(t *testing.T) {
 
 func TestHashWatchDirectoriesMissingDirectoryErrors(t *testing.T) {
 	dir := t.TempDir()
-	_, err := HashWatchDirectories([]string{filepath.Join(dir, "does-not-exist")}, nil)
+	_, err := HashWatchDirectories([]string{filepath.Join(dir, "does-not-exist")}, true, nil, osOpen)
 	if err == nil {
 		t.Fatal("HashWatchDirectories with a missing directory returned a nil error, want an error")
 	}
@@ -108,11 +108,11 @@ func TestHashWatchDirectoriesExcludePatternsMatchHashDirectory(t *testing.T) {
 	writeWatchDirFile(t, dir, "app.go", "package app")
 
 	patterns := []string{"*.log"}
-	want, err := HashDirectory(dir, patterns)
+	want, err := HashDirectory(dir, patterns, osOpen)
 	if err != nil {
 		t.Fatalf("HashDirectory returned an unexpected error: %v", err)
 	}
-	got, err := HashWatchDirectories([]string{dir}, patterns)
+	got, err := HashWatchDirectories([]string{dir}, true, patterns, osOpen)
 	if err != nil {
 		t.Fatalf("HashWatchDirectories returned an unexpected error: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestHashWatchDirectoriesExcludePatternsMatchHashDirectory(t *testing.T) {
 
 	// An excluded file must not move HashWatchDirectories' result either.
 	writeWatchDirFile(t, dir, "debug.log", "noise")
-	after, err := HashWatchDirectories([]string{dir}, patterns)
+	after, err := HashWatchDirectories([]string{dir}, true, patterns, osOpen)
 	if err != nil {
 		t.Fatalf("HashWatchDirectories returned an unexpected error: %v", err)
 	}
@@ -147,12 +147,37 @@ func TestHashWatchDirectoriesMutatesCallerSliceInPlace(t *testing.T) {
 	// HashWatchDirectories will error because these paths don't exist, but
 	// sort.Strings runs on the caller's slice before HashDirectory is ever
 	// called, so the mutation happens regardless of the error.
-	_, _ = HashWatchDirectories(watchDirs, nil)
+	_, _ = HashWatchDirectories(watchDirs, true, nil, osOpen)
 
 	if watchDirs[0] != "/a-should-end-up-first" || watchDirs[1] != "/z-should-end-up-second" {
 		t.Fatalf("expected sort.Strings to have reordered the caller's slice, got %v", watchDirs)
 	}
 	if watchDirs[0] == original[0] {
 		t.Fatal("expected the caller's slice to have been reordered, but it matches the original order")
+	}
+}
+
+// TestHashWatchDirectoriesUsesOwnDockerignore: a watched directory is filtered
+// by its own .dockerignore, and only when .dockerignore files are respected.
+func TestHashWatchDirectoriesUsesOwnDockerignore(t *testing.T) {
+	dir := t.TempDir()
+	writeWatchDirFile(t, dir, "index.js", "one")
+	writeWatchDirFile(t, dir, ".dockerignore", "dist\n")
+	hash := func(respect bool) string {
+		t.Helper()
+		got, err := HashWatchDirectories([]string{dir}, respect, nil, osOpen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	respected, ignored := hash(true), hash(false)
+	writeWatchDirFile(t, dir, "dist/out.js", "built")
+	if hash(true) != respected {
+		t.Errorf("a file excluded by the watched directory's .dockerignore changed the hash")
+	}
+	if hash(false) == ignored {
+		t.Errorf("the watched directory's .dockerignore was applied with respectDockerignore=false")
 	}
 }

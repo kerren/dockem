@@ -20,10 +20,9 @@ const baseHashBeforePlatforms = "dockem-hash-v2" + "watch-files-hash" + "watch-d
 // --platform must reproduce exactly this value, byte for byte.
 const preRung8ImageHash = "ae0c49a87d327c70f53ebc35cc9b24c1a18a76dd0ee95101bd51c4ab56fb48a6"
 
-// TestHashPlatformsUnsetReproducesPreRung8Hash is the load-bearing guarantee of
-// this rung: a build with no --platform hashes exactly as a pre-platform-support
-// dockem did, so existing single-platform users see no cache invalidation from
-// this change.
+// TestHashPlatformsUnsetReproducesPreRung8Hash: hashPlatforms itself adds nothing
+// for an empty list. BuildDockerImage no longer passes it one - it substitutes
+// DefaultPlatform, see TestImageHashDependsOnDefaultPlatform.
 func TestHashPlatformsUnsetReproducesPreRung8Hash(t *testing.T) {
 	// Guard against the literal drifting from HashString's algorithm: if this
 	// fails, either HashString changed or the captured literal is stale.

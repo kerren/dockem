@@ -24,7 +24,7 @@ func writeDockerignore(t *testing.T, path, content string) {
 func TestReadDockerignoreMissingFileIsNotAnError(t *testing.T) {
 	dir := t.TempDir()
 
-	got, err := ReadDockerignore(dir, "", nil)
+	got, err := ReadDockerignore(dir, "", "", nil)
 	if err != nil {
 		t.Fatalf("ReadDockerignore with no .dockerignore present returned an unexpected error: %v", err)
 	}
@@ -39,11 +39,12 @@ func TestReadDockerignoreMissingFileIsNotAnError(t *testing.T) {
 func TestReadDockerignoreMissingFileContributesOnlyExcludePatterns(t *testing.T) {
 	dir := t.TempDir()
 
-	got, err := ReadDockerignore(dir, "", []string{"*.log", "tmp/"})
+	got, err := ReadDockerignore(dir, "", "", []string{"*.log", "tmp/"})
 	if err != nil {
 		t.Fatalf("ReadDockerignore returned an unexpected error: %v", err)
 	}
-	want := []string{"*.log", "tmp/"}
+	// The same normalisation buildx applies when it parses an ignore file.
+	want := []string{"*.log", "tmp"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ReadDockerignore with missing file = %#v, want %#v", got, want)
 	}
@@ -56,7 +57,7 @@ func TestReadDockerignoreCommentsAndBlankLinesStripped(t *testing.T) {
 	dir := t.TempDir()
 	writeDockerignore(t, filepath.Join(dir, ".dockerignore"), "# a comment\n\nnode_modules\n\n# another comment\n*.log\n")
 
-	got, err := ReadDockerignore(dir, "", nil)
+	got, err := ReadDockerignore(dir, "", "", nil)
 	if err != nil {
 		t.Fatalf("ReadDockerignore returned an unexpected error: %v", err)
 	}
@@ -76,7 +77,7 @@ func TestReadDockerignoreIgnoreFileOverridesDefaultPath(t *testing.T) {
 	overridePath := filepath.Join(dir, "custom.ignore")
 	writeDockerignore(t, overridePath, "should-be-used\n")
 
-	got, err := ReadDockerignore(dir, overridePath, nil)
+	got, err := ReadDockerignore(dir, "", overridePath, nil)
 	if err != nil {
 		t.Fatalf("ReadDockerignore returned an unexpected error: %v", err)
 	}
@@ -104,7 +105,7 @@ func TestReadDockerignoreUnreadableFileErrors(t *testing.T) {
 	}
 	defer os.Chmod(path, 0o644) // restore so t.TempDir() cleanup can remove it
 
-	_, err := ReadDockerignore(dir, "", nil)
+	_, err := ReadDockerignore(dir, "", "", nil)
 	if err == nil {
 		t.Fatal("ReadDockerignore on an unreadable file returned a nil error, want an error")
 	}
@@ -120,7 +121,7 @@ func TestReadDockerignoreExcludeAppearsAfterFilePatterns(t *testing.T) {
 	dir := t.TempDir()
 	writeDockerignore(t, filepath.Join(dir, ".dockerignore"), "*.txt\n")
 
-	got, err := ReadDockerignore(dir, "", []string{"!keep-me.txt"})
+	got, err := ReadDockerignore(dir, "", "", []string{"!keep-me.txt"})
 	if err != nil {
 		t.Fatalf("ReadDockerignore returned an unexpected error: %v", err)
 	}
@@ -146,5 +147,27 @@ func TestReadDockerignoreExcludeAppearsAfterFilePatterns(t *testing.T) {
 	writeDockerignore(t, filepath.Join(dir, "keep-me.txt"), "keep, changed")
 	if after := hashOrFatal(t, dir, got); after == base {
 		t.Fatalf("editing keep-me.txt (re-included by !keep-me.txt) did not change the hash: %q", after)
+	}
+}
+
+// TestReadDockerignoreDockerfileSpecificFileWins: BuildKit prefers
+// <Dockerfile>.dockerignore over the context's .dockerignore, so dockem must too.
+// --ignore-file still beats both.
+func TestReadDockerignoreDockerfileSpecificFileWins(t *testing.T) {
+	dir := t.TempDir()
+	dockerfile := filepath.Join(dir, "api.Dockerfile")
+	override := filepath.Join(dir, "override")
+	writeDockerignore(t, filepath.Join(dir, ".dockerignore"), "general\n")
+	writeDockerignore(t, dockerfile+".dockerignore", "specific\n")
+	writeDockerignore(t, override, "explicit\n")
+
+	for ignoreFile, want := range map[string]string{"": "specific", override: "explicit"} {
+		got, err := ReadDockerignore(dir, dockerfile, ignoreFile, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("ignoreFile %q: got %v, want [%s]", ignoreFile, got, want)
+		}
 	}
 }
